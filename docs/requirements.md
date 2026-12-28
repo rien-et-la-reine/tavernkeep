@@ -29,17 +29,21 @@ explicit inputs, conditions, and outcomes where those details are known.
 
 - **FR-006 — Audio Controls:** Tavernkeep shall provide controls for playback, pause, track navigation, seeking, and volume adjustment during music playback.
 
-- **FR-007 — Dual-Display Output:** Tavernkeep shall operate both of Tome's displays and use them as part of the device's reading and user-interface experience.
+- **FR-007 — Dual-Display Output:** Tavernkeep shall operate both of Tome's e-ink displays and use them as part of the device's reading and user-interface experience.
 
 - **FR-008 — Physical User Input:** Tavernkeep shall accept physical user input sufficient to navigate books, music playback, menus, and other device functions.
 
-- **FR-009 — Removable Storage:** Tavernkeep shall read content from and write persistent device data to removable storage.
+- **FR-009 — Removable Storage:** Tavernkeep shall read content from removable storage and keep persistent data about that content there, such as bookmarks and the library index, so that it travels with the content. Global settings (FR-014) shall not be kept there.
 
 - **FR-010 — USB Mass Storage:** Tavernkeep shall allow a connected USB host to access the device's removable storage for transferring and managing books, audio, and other supported files. USB mass-storage access is an exclusive operating mode: while a host has the storage, reading and playback are unavailable, and the device may otherwise be used while charging from the same connection. Tavernkeep shall enter USB mass-storage mode automatically when a USB connection is made and a host configures the device; a connection on which no host appears within a bounded time (a charger, or a cable without data lines) shall leave reading and playback uninterrupted. Tavernkeep shall leave USB mass-storage mode and resume normal operation when the host ejects the storage or the connection is removed.
 
 - **FR-011 — Device Navigation:** Tavernkeep shall provide an interface through which the user can browse available books and audio content and select content to open or play.
 
 - **FR-012 — System Operation:** Tavernkeep shall manage initialization, normal operation, shutdown, and recoverable error conditions required for Tome to operate as a standalone device.
+
+- **FR-013 — Outer Display:** Tavernkeep shall show the title of the current book, the playback time, or both on Tome's outer LCD, in large text. Any other use of that display, such as animation, is optional.
+
+- **FR-014 — Global Settings:** Tavernkeep shall keep global settings on the device itself. They shall survive a restart, and shall not depend on which card is inserted, or on whether one is.
 
 ## Stretch Goals
 <!--
@@ -65,7 +69,7 @@ and operating conditions when they become known.
 
 - **NFR-004 — Error Isolation:** Errors involving an individual peripheral, file, or unsupported/malformed piece of content shall not unnecessarily prevent continued operation of unrelated device functionality.
 
-- **NFR-005 — Resource Constraints:** Tavernkeep shall operate within the processing, memory, and storage resources available on Tome's embedded hardware without requiring external application memory or network-hosted services.
+- **NFR-005 — Resource Constraints:** Tavernkeep shall operate within the processing, memory, and storage resources available on Tome's embedded hardware, including its 8 MB of PSRAM, without requiring memory beyond that or network-hosted services.
 
 - **NFR-006 — Power Efficiency:** Tavernkeep shall allow unused hardware and firmware subsystems to enter reduced-power or inactive states where practical, and shall avoid unnecessary activity that materially reduces battery life.
 
@@ -78,7 +82,9 @@ and operating conditions when they become known.
 Record externally imposed limits that restrict the solution space, such as
 hardware, interfaces, standards, dependencies, power budgets, or toolchains.
 -->
-- **CON-001 — Dual Displays:** Tome shall use two e-ink displays. Tavernkeep shall be designed around this dual-display hardware configuration.
+- **CON-001 — Dual Displays:** Tome shall use two e-ink displays. Tavernkeep shall be designed around this dual-display hardware configuration. Tome's outer LCD (FR-013) is in addition to these two.
+
+- **CON-002 — Physical Controls:** Tome has one rotary encoder with push input in each half and one ON/HOLD switch. Tavernkeep shall support comfortable navigation of reading, music playback, menus, and system functions with these controls.
 
 ## Out of Scope
 <!--
@@ -93,5 +99,3 @@ For each item, record the question, why it matters, and what would resolve it.
 Move resolved items into the appropriate section rather than keeping a history
 here; Git retains the chronological record.
 -->
-
-- **OPEN-001 — Physical Control Scheme:** The final physical control scheme has not yet been selected. It shall be resolved before hardware and firmware development progresses far enough for the choice to impose significant redesign. The selected controls shall support comfortable navigation of reading, music playback, menus, and system functions.

@@ -3,12 +3,12 @@
 
 //wall-clock time for the firmware
 //
-//the RP2350 has no RTC peripheral; its always-on (AON/POWMAN) timer can serve as one once the first
-//board provides an accurate low-frequency tick source and a way to set the time. until then the clock
-//is never valid, and every consumer must treat "not valid" as "unknown" rather than as a time. FatFs's
-//get_fattime() (implemented in src/storage/filesystem.c, so that ff.h stays inside the filesystem
-//layer) is the first consumer: it stamps files with a fixed sentinel while the clock is not valid, so
-//they carry an obviously-absent date instead of a plausible wrong one.
+//the RP2350 has no RTC peripheral. Tome keeps time in a clock chip, an RV-3028-C7 that runs from the
+//battery while the device is off (docs/architecture.md, "Clock chip"); the Pico 2 has none. until that
+//chip has a driver the clock is never valid, and every consumer must treat "not valid" as "unknown"
+//rather than as a time. FatFs's get_fattime() (implemented in src/storage/filesystem.c, so that ff.h
+//stays inside the filesystem layer) is the first consumer: it stamps files with a fixed sentinel while
+//the clock is not valid, so they carry an obviously-absent date instead of a plausible wrong one.
 
 #include <stdbool.h>
 #include <stdint.h>

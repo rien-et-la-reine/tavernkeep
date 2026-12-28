@@ -477,7 +477,7 @@ MUTATIONS = [
      "    return owner == STORAGE_OWNER_USB && medium == STORAGE_MEDIUM_READY ? device : NULL;",
      "    return owner == STORAGE_OWNER_USB ? device : NULL;"),
 
-    # ------------------------------------------------------------------ storage.c: release for the rail
+    # ------------------------------------------------------------------ storage.c: release so the card's supply can be cut
     (STORAGE, "NONE refused as an owner",
      "    if (device == NULL || (new_owner != STORAGE_OWNER_LOCAL && new_owner != STORAGE_OWNER_USB\n"
      "            && new_owner != STORAGE_OWNER_NONE)) {",

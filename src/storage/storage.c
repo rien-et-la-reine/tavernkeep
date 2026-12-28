@@ -150,7 +150,7 @@ static void bring_up_failed(uint32_t now_ms, const char *kind, int result)
 //one clean release attempt for the NONE owner. the deinit waits out any programming busy, so once it
 //succeeds the card can lose power safely. a card stuck busy is tried again at the retry interval; after
 //STORAGE_RELEASE_ATTEMPTS it is reported FAULTY and kept, the request stops being pending, and whether to
-//cut the rail anyway is the power manager's decision
+//cut its supply anyway is the power manager's decision
 static void attempt_release(uint32_t now_ms)
 {
     release_device();
@@ -219,7 +219,7 @@ static void change_owner(uint32_t now_ms)
     bump_epoch();
 
     if (owner == STORAGE_OWNER_NONE) {
-        //release, so that the peripheral rail can be cut: whatever the medium was, nothing may use the
+        //release, so that the card's supply can be cut: whatever the medium was, nothing may use the
         //card now. a card being settled or brought up is dropped, and one that is up is deinitialized
         medium = STORAGE_MEDIUM_ABSENT;
         clear_retry();
@@ -227,7 +227,7 @@ static void change_owner(uint32_t now_ms)
         return;
     }
     if (previous == STORAGE_OWNER_NONE) {
-        //reclaim: the rail was probably cut while released, so the card is treated as one just
+        //reclaim: the supply was probably cut while released, so the card is treated as one just
         //inserted, settle wait included, which also covers its power-up time. a card still held after
         //a failed release is let go first; if even that fails it is faulty, like any card that cannot be
         //released (handle_faulty)

@@ -542,6 +542,8 @@ of it in one wait), which is the card taking longer to program some blocks.
 
 ## Not Yet Demonstrated on Hardware
 
+- Nothing has run on Tome's own boards. Every run so far is on a Pico 2 with the
+  card on a breadboard.
 - All runs so far are on one 8 GB SDHC card: no bus capture, no power
   measurement, no removal during a multi-block read, no SDSC card, no second
   card.

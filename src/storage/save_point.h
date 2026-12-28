@@ -1,7 +1,7 @@
 #ifndef TAVERNKEEP_STORAGE_SAVE_POINT_H
 #define TAVERNKEEP_STORAGE_SAVE_POINT_H
 
-/* Save points: small records of persistent state (a bookmark, the settings)
+/* Save points: small records about the card's contents (such as a bookmark)
  * that stay readable whatever moment the card is removed or power is lost.
  *
  * A record named "/x" lives in two slot files, "/x.a" and "/x.b". Each save

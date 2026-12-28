@@ -855,7 +855,7 @@ static void storage_return_from_usb_retries_a_failing_mount(void)
     EXPECT(marker_is("card"));
 }
 
-/* ------------------------------------------ release for the peripheral rail */
+/* ----------------------------- release so that the card's supply can be cut */
 
 //the device calls an idle step made, of any kind
 static unsigned device_calls(const fake_disk_t *card)
@@ -1025,7 +1025,7 @@ static void storage_release_waits_out_a_busy_card(void)
     reset_counters(&disk);
     step_after(10);
     EXPECT(state_is(NONE, ABSENT));
-    EXPECT(storage_request_pending());                  //the rail must not be cut yet
+    EXPECT(storage_request_pending());                  //the supply must not be cut yet
     EXPECT(disk.initialized);
     step_after(STORAGE_RETRY_INTERVAL_MS - 1U);
     EXPECT_EQ_U(disk.deinit_calls, 1);

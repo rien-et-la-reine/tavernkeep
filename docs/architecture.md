@@ -12,7 +12,7 @@ The firmware is divided into platform-level hardware support and higher-level su
 
 Development is currently proceeding from the lowest-level hardware interfaces upward. Removable storage is the first substantial subsystem: the SPI SD driver, the filesystem layer and the storage coordinator are implemented and validated on hardware. EPUB, display, audio, USB, input, and power-management functionality remains planned or only scaffolded unless otherwise documented.
 
-Tome's final hardware uses two e-ink displays and removable SD storage. The exact physical control scheme remains unresolved and must be settled before significant hardware development proceeds.
+Tome's final hardware uses two e-ink displays, a small memory LCD on the outside, removable SD storage, and one rotary encoder with push input in each half. The hardware facts in this document are for Rev F of the boards; those that matter to firmware are collected under "Hardware Assumptions Relevant to Firmware".
 
 ## Design Principles
 
@@ -94,7 +94,7 @@ The detailed software architecture for decoding, buffering, scheduling, and audi
 
 **Display**
 
-The display subsystem will control Tome's two e-ink displays.
+The display subsystem will control Tome's two e-ink displays and its outer memory LCD.
 
 The dual-display configuration is fixed and defining hardware for Tome.
 
@@ -104,7 +104,7 @@ The detailed display-driver, framebuffer, update scheduling, and rendering archi
 
 The input subsystem will translate Tome's physical controls into firmware input events or equivalent higher-level actions.
 
-The final physical control scheme has not yet been selected. Two rotary encoders with push input have been explored, but the control mechanism remains an open design decision.
+Tome has one rotary encoder with push input in each half and one ON/HOLD switch (see "Physical controls" under Hardware Assumptions Relevant to Firmware).
 
 **USB**
 
@@ -116,7 +116,7 @@ USB mass storage is an exclusive operating mode: while a USB host has the storag
 
 Tavernkeep will ultimately manage hardware initialization, shutdown, peripheral power state, and other system-level behavior.
 
-Peripheral power is to be switched as one rail under GPIO control, so that the device can sleep with everything but the microcontroller powered down and wake without a reboot (see "Power management" under Planned / Future Architecture). The power manager that drives it has not yet been implemented; the storage coordinator can already release the card for it.
+Each peripheral that can be powered down has its own supply switch under GPIO control, so that the device can sleep with those peripherals off and wake without a reboot (see "Power management" under Planned / Future Architecture). The power manager that drives the switches has not yet been implemented; the storage coordinator can already release the card for it.
 
 ## Major Interfaces and Abstractions
 
@@ -196,19 +196,21 @@ A non-legacy SD card is not assumed to be SDHC/SDXC; version and addressing mode
 
 `src/storage/storage.h` is the owner of the removable card. It holds the block device for the life of the firmware and is the only code that initializes or deinitializes it, mounts or unmounts the filesystem, or lends the device to the USB mass-storage class. It runs as `storage_step(now_ms)` in the cooperative loop of the core that also calls the filesystem layer.
 
-Its state is two values. The *owner* is who may use the card: the filesystem layer (local), the USB mass-storage class, or nobody (none: the card released so that the peripheral rail can be powered down; see "Power management"). The *medium* is the card's condition for that owner: absent, preparing (being brought up, including the settle wait after insertion and the waits between attempts), faulty, unformatted (local only: works, but holds no FAT volume; left alone until removed, for the user to format on a computer), or ready (local: mounted; USB: initialized and lent).
+Its state is two values. The *owner* is who may use the card: the filesystem layer (local), the USB mass-storage class, or nobody (none: the card released so that its supply can be switched off; see "Power management"). The *medium* is the card's condition for that owner: absent, preparing (being brought up, including the settle wait after insertion and the waits between attempts), faulty, unformatted (local only: works, but holds no FAT volume; left alone until removed, for the user to format on a computer), or ready (local: mounted; USB: initialized and lent).
 
 - **Removal** is noticed in the step after the card-detect interrupt latches it: `get_info` then reports `INVALID_DEVICE` without touching the bus. The response is the ownership transition: unmount (no I/O), deinitialize (on a latched device, the driver skips the bus), medium absent. **Insertion** is noticed by polling `is_present` while the device is down. An idle step costs one of these two checks and nothing else.
 - **Bring-up** waits first: a new card must read present for `STORAGE_INSERT_SETTLE_MS` before its first attempt, so that it has seated and powered up (see "Availability signal and debounce"). It is then one attempt per step: init, then for the local owner mount. A card the socket reports but the debounced check refuses is still being inserted; it is not counted, and settles again before the next attempt. Any other failure is counted, and after a fixed number of attempts the card is marked faulty, released, and left alone until it leaves the socket. A mount that fails is a removal if the device has stopped answering, whatever the mount reported: a card pulled before the adapter's `disk_initialize` shows as medium unavailable, one pulled during the mount's sector reads as a storage error. If the device still answers, the failure is counted, including a medium-unavailable result, which then means a card the adapter refuses (sector size, capacity, read-only); treated as a removal, that card would be brought up again forever.
 - **Requests** - an owner change - are recorded and carried out at the top of a later step, where no consumer is part-way through a call. Callers watch the owner, medium and `storage_request_pending` for the outcome.
 - **The epoch** is a counter that changes whenever something a consumer may have cached stops being valid: whenever the medium stops being ready for its owner, and on every owner change. Consumers record it with what they cache and discard the cache when it differs; it is readable from either core. Stale filesystem handles enforce the same thing as a backstop.
-- **Release** is the change to the none owner. It unmounts with no I/O and deinitializes the card cleanly: unlike the removal path, the card is present, so the driver waits out any programming busy, and once the deinit succeeds the card can lose power safely. A card being settled or brought up is dropped. While released, bring-up stops and the socket is not watched, so an idle step costs nothing. A card that stays busy is retried at the retry interval, `STORAGE_RELEASE_ATTEMPTS` times, and the request stays pending until it succeeds; after the last attempt the medium is reported faulty with the card still held, the request stops being pending, and whether to cut the rail anyway is the power manager's decision. A removal still releases a held card through the latch. Leaving the none owner treats whatever is in the socket as a card just inserted, settle wait included, because the rail was probably off and the card may have been swapped.
+- **Release** is the change to the none owner. It unmounts with no I/O and deinitializes the card cleanly: unlike the removal path, the card is present, so the driver waits out any programming busy, and once the deinit succeeds the card can lose power safely. A card being settled or brought up is dropped. While released, bring-up stops and the socket is not watched, so an idle step costs nothing. A card that stays busy is retried at the retry interval, `STORAGE_RELEASE_ATTEMPTS` times, and the request stays pending until it succeeds; after the last attempt the medium is reported faulty with the card still held, the request stops being pending, and whether to cut its supply anyway is the power manager's decision. A removal still releases a held card through the latch. Leaving the none owner treats whatever is in the socket as a card just inserted, settle wait included, because its supply was probably off and the card may have been swapped.
 
 The coordinator is built for the consumers it does not have yet. A consumer that must reach a safe point before a transition - persistent state written before a USB handover, the audio stream stopped - adds that check where requests are carried out, and the request simply stays pending until it passes; the interface does not change. Bounded service work for consumers, such as the audio stream's read-ahead into the decoder's ring, has a marked place at the end of the step, after transitions, so it never runs against a card that is being lost or handed over. The USB mass-storage disk takes the device from `storage_usb_device` and compares epochs to report a medium change to the host (see below).
 
 **Save points**
 
-`src/storage/save_point.h` is how persistent state - bookmarks, settings - is written and read back. It sits on top of the filesystem layer and runs where that layer runs. A record is small (at most `SAVE_POINT_DATA_MAX` bytes) and is always saved whole.
+`src/storage/save_point.h` is how small records about the card's contents, such as bookmarks and reading positions, are written and read back. It sits on top of the filesystem layer and runs where that layer runs. A record is small (at most `SAVE_POINT_DATA_MAX` bytes) and is always saved whole.
+
+Two things do not go through it. Global settings stay on the device (see "Global settings" under Hardware Assumptions). The library index does belong on the card, but it can outgrow a record, so how to store it is still open.
 
 - Each record lives in two slot files, the record's name with `.a` and `.b` appended. Each slot holds a magic number, a sequence number, the data length, the data and a CRC-16 over all of it, the same CRC-16 the SD driver uses for its data blocks (`sd_crc.h`). The exact format is in `save_point.h`. Its fields are little-endian, and the code writes and reads them by copying them as they are in memory: the firmware targets only the RP2350, whose Cortex-M33 cores are little-endian in every variant, so the byte order is assumed rather than checked or converted.
 - A save checks both slots, then rewrites the one that does not hold the newest valid record, with the next sequence number. Its result is OK once the slot file's close succeeds, which is when the record is confirmed on the card.
@@ -321,13 +323,17 @@ Future ownership rules will be required for:
 
 - DMA channels
 
-- PIO state machines
+- PIO state machines. One PIO block reaches GPIO 0 to 31 or GPIO 16 to 47: on Tome the SD interface needs the first range, the encoders, if PIO reads them, need the second, and I2S works with either
 
 - shared buffers
 
 - display resources
 
 - audio buffers and peripherals
+
+- SPI0, shared by both e-ink displays and the outer LCD at different speeds
+
+- I2C1 and the `INT_N` interrupt line, shared by the charger and the clock chip
 
 - switchable peripheral power domains
 
@@ -347,7 +353,7 @@ Reading and playback never run concurrently. (Audiobook read-along, if ever impl
 
 **Storage has one owner at a time.** The owner is the filesystem layer in reader and audio modes and the mass-storage class in USB mode. Higher layers obtain storage only through the filesystem. The `block_device_t` is held by the storage coordinator, which initializes and deinitializes it and alone decides who may use it; by the filesystem adapter while a volume is mounted; and, in USB mode, by the mass-storage glue. Nothing else holds it. This is what makes ownership enforceable rather than conventional.
 
-**Every change of ownership is the same transition.** A card removal, entering USB mode, leaving USB mode, releasing the card before the peripheral rail is powered down, and a future mode switch all pass through one storage coordinator path that:
+**Every change of ownership is the same transition.** A card removal, entering USB mode, leaving USB mode, releasing the card before its supply is switched off, and a future mode switch all pass through one storage coordinator path that:
 
 1. cancels cooperative storage consumers and invalidates open handles, cached sectors and bookmarks in memory;
 2. flushes nothing to media that may be absent - persistent state is written at its defined save points before the transition, never during it;
@@ -359,7 +365,7 @@ From the filesystem layer's point of view, entering USB mode is indistinguishabl
 
 **USB mode is write-through.** The mass-storage class maps host reads and writes directly onto block-device operations with no caching layer in between, so a host "synchronize cache" has nothing to flush. Block-device failure results map to the corresponding medium-not-present and write-error conditions. Hot removal during USB mode is handled by the same latch as everywhere else: every block operation fails, the class reports the medium gone, and the host ejects.
 
-**Persistent-state writes happen at named save points behind one function.** Bookmarks and settings are written when the user explicitly bookmarks and automatically at chapter transitions; nowhere else, and never from within the mode transition above. In reader mode the chapter transition coincides with a full display refresh, so the write is issued once the frame has been sent to the panels and completes during the panels' own refresh time, which is much longer than a typical write. In audio mode the same rule bounds when a card write - with its programming-busy budget - can stall the storage coordinator, which sizes the audio buffering. Before entering USB mode the pending state is written and the write is confirmed complete before the handover.
+**Bookmarks and reading positions are written at named save points behind one function.** They are written when the user explicitly bookmarks and automatically at chapter transitions; nowhere else, and never from within the mode transition above. In reader mode the chapter transition coincides with a full display refresh, so the write is issued once the frame has been sent to the panels and completes during the panels' own refresh time, which is much longer than a typical write. In audio mode the same rule bounds when a card write - with its programming-busy budget - can stall the storage coordinator, which sizes the audio buffering. Before entering USB mode the pending state is written and the write is confirmed complete before the handover.
 
 The one function is `save_point_write` (see "Save points" under Major Interfaces). Each save rewrites whichever of a record's two slot files does not hold the newest valid copy, so an interruption at any moment - a removal, a USB handover forced by a cable, a power loss - leaves the previous record readable, and a read never returns a partly written one.
 
@@ -541,7 +547,7 @@ enough to justify a separate decision-record system.
 
 ### Decision — Treat card absence and hardware write protection as the same unavailable-device state
 
-- Context: Tome's final full-size SD socket uses card-detect and write-protect switch information through the same GPIO in order to conserve GPIO resources. Tome requires writable storage for persistent device state.
+- Context: Tome's final full-size SD socket uses card-detect and write-protect switch information through the same GPIO in order to conserve GPIO resources. Tome has to write bookmarks and other data about the card's contents to the card.
 
 - Decision: Firmware does not distinguish between an absent card and a write-protected card. Either condition means that a usable storage device is unavailable.
 
@@ -551,17 +557,17 @@ enough to justify a separate decision-record system.
 
 - Consequences and tradeoffs: Tavernkeep cannot inform the user which of the two physical conditions caused the device to become unavailable.
 
-### Decision — Dual displays are fixed, the physical control scheme is not
+### Decision — Two e-ink displays, and one rotary encoder in each half
 
-- Context: Tome's two-display format is a defining product characteristic. The originally explored dual-encoder input system may not necessarily provide the best user experience.
+- Context: Tome's two-display format is a defining product characteristic. The control scheme was left open at first, and Rev F of the hardware settles it.
 
-- Decision: Design Tavernkeep around two e-ink displays while leaving the physical control interface open until it is deliberately selected.
+- Decision: Design Tavernkeep around two e-ink displays, one rotary encoder with push input in each half, and one ON/HOLD switch.
 
-- Rationale: Display count is fixed by the product concept, while changing the controls remains possible if another scheme materially improves interaction.
+- Rationale: Display count is fixed by the product concept. Each encoder sits on a small module that plugs into its board, with spare lines for other inputs, so the controls can still change without new main boards.
 
-- Alternatives considered: Treating both display and control hardware as fixed.
+- Alternatives considered: Two encoder positions in each half, so that the device could be set up for either hand at assembly.
 
-- Consequences and tradeoffs: Input architecture should not become unnecessarily coupled to an unfinalized physical control arrangement during early development.
+- Consequences and tradeoffs: The input subsystem can now be designed for known hardware. It should still read each module's ID rather than assume what is fitted, since another kind of module can be plugged in.
 
 ### Decision — Enter USB mode automatically, once a host configures the device
 
@@ -575,6 +581,18 @@ enough to justify a separate decision-record system.
 
 - Consequences and tradeoffs: Connecting to a computer only to charge interrupts reading or playback until the host ejects the storage. Reader and audio modes must reach a save point on an outside request at any time (the consumer safe-point hook). The device must sense VBUS.
 
+### Decision — Keep global settings on the device, and data about the card's contents on the card
+
+- Context: Tome keeps two kinds of persistent data: what belongs to the books and the library, such as bookmarks, reading positions and the library index, and global settings, which belong to the device. Both were first planned for the card. Rev F's clock chip has 43 bytes of user EEPROM.
+
+- Decision: The card holds only data about its own contents. Global settings are kept in the clock chip's user EEPROM, with a CRC.
+
+- Rationale: Book and library data travels with the books and the library, while settings stay the same whichever card is in.
+
+- Alternatives considered: Keep settings on the card as well, through save points. They would then change with the card, and be missing without one.
+
+- Consequences and tradeoffs: Settings have to fit in 43 bytes and be written seldom (see "Global settings" under Hardware Assumptions). They need code of their own, separate from the save points. They do not depend on the card or its owner, so they can be read before a card is mounted.
+
 ## Hardware Assumptions Relevant to Firmware
 
 **Processor**
@@ -584,6 +602,47 @@ Tome is based on the RP2350.
 Firmware is developed using the Raspberry Pi Pico SDK.
 
 Current development uses a Raspberry Pi Pico 2.
+
+Tome uses the RP2354B: 48 GPIOs, 2 MB of flash in the package, and 8 MB of PSRAM (APS6404L) on the same bus. The hardware notes still list the PSRAM as a final part choice.
+
+Tome needs its own board definition, with `PICO_RP2350A` set to 0 and 2 MB of flash. The build defaults to `pico2`; that, and the SD pins in `main.c`, do not fit Tome:
+
+| Function | Pico 2 | Tome |
+| --- | --- | --- |
+| SD card | GPIO 12 and 16 to 19 | GPIO 8 to 15 |
+| Status LED | GPIO 25 | none; GPIO 25 switches the outer LCD's 5 V supply |
+| VBUS sense | GPIO 24 | GPIO 4; GPIO 24 selects the outer LCD |
+| Default UART | GPIO 0 and 1 | GPIO 0 selects the PSRAM and GPIO 1 is `KEEP_PWR` |
+
+Built for `pico2` and run on Tome, the firmware would blink the outer LCD's supply and never see a USB cable.
+
+At 3.3 V the PSRAM takes at most 84 MHz for linear bursts and 109 MHz for 32-byte wrapped bursts. The default 150 MHz system clock divided by 2 is within both. Above 168 MHz, linear bursts need a divider of 3.
+
+**Pins on Tome**
+
+These are the GPIO assignments in the Rev F schematic. Seen when reading, the right half holds the battery and the left half the outer LCD.
+
+| GPIO | Use |
+| --- | --- |
+| 0 | PSRAM select |
+| 1, 3 | `KEEP_PWR` (output), `HOLD_SENSE` (low = ON, high = HOLD) |
+| 2, 30, 31 | audio supply, DAC unmute, amplifier on |
+| 4, 46 | VBUS sense, USB-C source current (ADC6) |
+| 5, 6, 7 | `INT_N`, I2C1 SDA, I2C1 SCL (charger and clock chip) |
+| 8 to 11 | SD D0 to D3 |
+| 12, 13, 14, 15 | SD card detect, SD supply, SD CLK, SD CMD |
+| 16, 18, 19 | e-ink DC, SPI0 SCK, SPI0 MOSI (SPI0 also serves the outer LCD) |
+| 17, 20, 22 | left e-ink reset, select, BUSY |
+| 39, 21, 23 | right e-ink reset, select, BUSY |
+| 24, 25, 26 | outer LCD select (active-high), 5 V supply, on/off |
+| 27, 28, 29 | I2S data, BCK, LRCK |
+| 32, 47 | headphone detect (high = plugged in), headset microphone (ADC7) |
+| 33, 34, 35 | right encoder A, B, push |
+| 36, 37, 38 | left encoder A, B, push |
+| 40, 42, 43 | right module ID (ADC0), UART1 TX, UART1 RX (function F11) |
+| 41, 44, 45 | left module ID (ADC1), UART0 TX, UART0 RX |
+
+Every pad has its internal pull-down on at reset, at 36 to 113 kΩ. That is too strong for the external pull-ups on GPIO 3, 32 and 33 to 38, so firmware has to turn it off there (`gpio_disable_pulls`). Left on, HOLD can read as ON, headphones always read as unplugged, and the encoders are unreliable. GPIO 40, 41, 46 and 47 are analog inputs and need `adc_gpio_init`, which turns off the pulls and the digital input.
 
 **Removable storage**
 
@@ -601,6 +660,15 @@ An external pull-up is provided for this signal.
 
 The SPI backend also selects the RP2350 pad's internal pull-up before enabling the GPIO input and applies bounded software debounce to its initial availability check. The external pull-up remains necessary because software cannot alter the pad state before firmware executes.
 
+On Tome the card is on GPIO 8 to 15 (see "Pins on Tome"). None of this has run on a board yet:
+
+- The card's supply is off at reset, so GPIO 13 has to go high before anything else.
+- The SPI backend can run there for bring-up, on SPI1: DO on GPIO 8, CS on GPIO 11, CLK on GPIO 14 and DI on GPIO 15.
+- CMD and D0 to D3 have 47 kΩ pull-ups on the card's switched supply, so the internal pull-ups that `main.c` enables are not needed.
+- The availability signal is active-low, the driver's default. The socket's card-detect and write-protect switches are in series, so it is low only for a card that is in and not write-locked.
+- That signal has a 470 kΩ pull-up and 100 nF to ground, so it rises slowly. By calculation, a removal shows within about 7 ms while the driver's internal pull-up is on, and after about 45 ms without it. The line also needs those few milliseconds after the driver claims the pin, longer than `SD_SPI_CARD_DETECT_SETTLE_US` (100 µs), so an empty socket reads as present at first. The coordinator's settle wait covers that.
+- The internal pull-up on that pin should go off during sleep: with a card in it draws 38 to 103 µA, against 7 µA through the board's own.
+
 **Displays**
 
 Tome uses two e-ink displays.
@@ -609,7 +677,23 @@ The currently selected displays are Good Display GDEH0576T81 panels using the SS
 
 The dual-display configuration is a fixed architectural assumption.
 
-Detailed firmware-side display timing, buffering, update strategy, and memory requirements have not yet been established.
+The buffering and update strategy has not yet been designed. The hardware sets these limits:
+
+- A frame is 78,200 bytes (920 x 680, 1 bit per pixel), about 31 ms at the controller's 20 MHz limit. A partial refresh takes about 300 ms and a full one about 750 ms, so the refresh is the slow part.
+- A partial refresh always covers the whole screen.
+- Each panel has its own select, reset and BUSY, so one can receive its frame while the other refreshes. Loading the next page while the user reads would be faster still, but it rules out deep sleep between page turns, so its power cost needs measuring.
+- The SSD2677 datasheet says BUSY is low while the controller is working, and the GDEH0576T81 datasheet says high. This has to be checked on a real panel.
+- Both panels stay powered. Deep sleep takes about 1 µA each.
+- Good Display recommends a refresh every 24 hours, and a white screen for storage, to avoid ghosting.
+
+**Outer LCD**
+
+A Sharp LS032B7DD02 memory LCD (336 x 536) faces outwards.
+
+- It shares SPI0 with the e-ink displays but takes at most 2 MHz. A full frame is about 189,000 bits, or 95 ms, so only the lines that changed should be sent.
+- It is mounted with its cable up, so the image has to be rotated by 180 degrees.
+- To switch it on: 5 V on (GPIO 25), clear its memory, GPIO 26 high, then start the clock chip's 1 Hz output (see "Clock chip"), with at least 30 µs after each of the last two. The 1 Hz signal keeps flipping the LCD's polarity, which protects it, and has to run for as long as the LCD has power.
+- Its 5 V stays on whenever the firmware is awake, at about 12 µA, because an unpowered LCD would draw current from the shared bus. It goes off only for sleep or power-off, after SPI0, GPIO 24, GPIO 26 and the 1 Hz output have been set low.
 
 **Audio**
 
@@ -621,13 +705,22 @@ The planned audio path uses:
 
 Audio data will be supplied digitally to the DAC.
 
-The detailed firmware timing and buffering requirements have not yet been established.
+The buffering has not yet been designed. The hardware asks for this:
+
+- GPIO 2 high turns on the supply for the DAC, the amplifier and the headset microphone. It is off at reset. I2S must not be driven while it is off.
+- GPIO 30 high unmutes the DAC, and GPIO 31 high turns on the amplifier.
+- The DAC takes standard I2S and makes its own clock from BCK, so it needs no master clock.
+- Volume has to be set in the samples. The amplifier's gain is fixed at -6 dB, and neither chip has a control bus.
+- Headphone detect (GPIO 32) goes high about 0.5 s after a plug goes in, and low about 50 ms after it comes out.
+- The headset microphone (GPIO 47) can be read only after that, and with the audio supply on. A 3-pole plug shorts it to ground, and each headset button pulls it to a different voltage.
 
 **Physical controls**
 
-The physical control scheme remains unresolved.
+Each half has one Bourns PEC11L rotary encoder with push input, on a small module with its own cable. There is also one ON/HOLD switch (see "Power management" under Planned / Future Architecture).
 
-Two rotary encoders with push input have been explored but are not currently a fixed architectural assumption.
+- The encoder has 20 detents and 20 pulses per turn, so one detent is one full A/B cycle. Its lines are high at rest and go low when a contact closes. The module filters contact bounce (10 kΩ and 10 nF).
+- GPIO 40 and 41 identify the modules by voltage: 3.3 V when none is fitted, 1.65 V for the standard module, 3.0 V for a secondary one, 2.5 V reserved, and 0 V for a fault.
+- A standard module puts its two spare lines on a debug UART connector.
 
 **USB**
 
@@ -635,11 +728,53 @@ Tome provides USB connectivity and is required to support USB mass-storage acces
 
 Ownership of the storage during this access is defined under "Operating Modes and Storage Ownership", and when the device enters and leaves USB mode under "USB Mode Entry and Exit".
 
-The firmware needs to see VBUS to know a cable is connected: TinyUSB forces the controller's own VBUS detection on, so the controller never sees a cable go. The Pico 2 brings VBUS to GPIO 24 through a divider (`PICO_VBUS_PIN` in the SDK's board header), which `board_vbus_present` reads; the final board needs the same, a divider from VBUS to a GPIO that stays readable with the peripheral rail off. Its values, 5.6 kΩ over 8.2 kΩ, and the reasons for them are in the board design notes under "Power management".
+The firmware needs to see VBUS to know a cable is connected: TinyUSB forces the controller's own VBUS detection on, so the controller never sees a cable go. The Pico 2 brings VBUS to GPIO 24 through a divider (`PICO_VBUS_PIN` in the SDK's board header), which `board_vbus_present` reads. Tome does the same on GPIO 4, which stays readable while the peripherals are off. Its divider is 5.6 kΩ over 8.2 kΩ; the reasons for those values are in the board design notes under "Power management".
+
+On Tome, GPIO 46 also reads what the USB-C source advertises: 0.12 to 0.31 V for 500 mA, 0.35 to 0.58 V for 1.5 A, and 0.65 to 1.02 V for 3 A.
 
 **Battery and charging**
 
-Tome runs from a single-cell lithium-ion battery charged from USB. The charger IC has not been selected. A power-path charger is preferred, one that supplies the device from USB separately from the battery's charge current: with a charger whose load sits directly on the battery, a device in use while charging can draw more than the charger's termination current, so the charge never ends and the battery is held at full voltage. How the battery level is measured, and how charge status reaches the firmware, depend on that choice and have not been decided.
+Tome runs from a single 5,000 mAh lithium-ion cell charged from USB. The charger is a BQ25628E (I2C1, address 0x6A) with a power path: it supplies the device from USB separately from the battery's charge current. With a charger whose load sits directly on the battery, a device in use while charging can draw more than the charger's termination current, so the charge never ends and the battery is held at full voltage. The charger has no boost mode, so it never drives VBUS.
+
+Firmware sets it up at every power-on, in this order:
+
+1. `WATCHDOG` = 00 (register 0x16, bits 1:0). The first I2C write starts a 50 s timer, and the charge current is halved if it runs out.
+2. `TS_ISET_WARM` = 00 (register 0x1A, bits 3:2), which stops charging above 45 °C.
+3. `ICHG` = 1.8 A (16-bit register 0x02 = 0x05A0, low byte first). It must not go higher, because the battery's leads are thin.
+
+The rest of what firmware needs to know about it:
+
+- `EN_EXTILIM` stays at 1, its default (register 0x19, bit 2). It keeps the board's 1.5 A limit on the USB input. A strict 500 mA port may still cut out.
+- Without firmware it charges at 320 mA.
+- The battery level comes from its ADC, which is off until `ADC_EN` is set (register 0x26, bit 7). The firmware should warn and save at about 3.3 V. At 3.1 V the board cuts `+3V3` on its own, without telling the firmware.
+- Charge status is read over I2C (registers 0x1D and 0x1E), and the charger signals a change on `INT_N`.
+- Above 100 kHz it needs at least 68 µs between a stop and the next start, and 90 µs from one start to the next.
+
+**Clock chip**
+
+Time comes from an RV-3028-C7 (I2C1, address 0x52), which runs from the battery while Tome is off. It ships with battery backup off and a 32.768 kHz output, so two EEPROM registers have to be set once. They last about 10,000 writes, so firmware should write them only when they differ:
+
+- 0x37: `BSM` = 11, so that the chip switches to the battery when `+3V3` goes. `FEDE` stays at 1 and `TCE` at 0.
+- 0x35: `FD` = 101 (1 Hz) and `CLKOE` = 0, so that the output stays low until the LCD has power.
+
+Writing the EEPROM takes the routine in the chip's manual (section 4.6), which needs `EERD` = 1 and the battery switchover off while it runs.
+
+The 1 Hz output is then switched in the chip's RAM copy of 0x35:
+
+- At boot, clear `CLKOE`. The chip keeps its RAM copy through a power cut, so after one the output would otherwise start before the LCD has power.
+- When switching the LCD on, set `CLKOE` = 1 and `EERD` = 1 (register 0x0F, bit 3). Without `EERD` the chip reloads its EEPROM values just before midnight, and the 1 Hz signal stops.
+
+Two more points: `PORF` = 1 (register 0x0E, bit 0) means that the chip lost power and its time is wrong, and the chip shares `INT_N` (GPIO 5) with the charger, so an interrupt means asking both.
+
+**Global settings**
+
+Global settings live in the clock chip's user EEPROM, 43 bytes at 0x00 to 0x2A. These are not read and written like its registers: each byte takes a command through registers 0x25 to 0x27.
+
+- Reading takes about 1.4 ms per byte, so about 60 ms for all 43. Writing takes about 16 ms per byte, and at most 30 ms.
+- Both need `EERD` = 1 and the battery switchover off (`BSM` = 00 in the RAM copy of 0x37), as above. Afterwards, `BSM` has to be back at 11 before `KEEP_PWR` goes low, because a power cut without it stops the clock and loses the time. `EERD` has to go back to what it was, not always to 0 as the manual suggests, because it stays at 1 while the LCD is on.
+- The EEPROM is rated for 10,000 writes at 25 °C, which ten writes a day use up in under three years. So keep changes in RAM, save them when Tome goes to sleep or switches off, and write only the bytes that differ.
+- The CRC shows that a write was cut short, for example when the board cuts `+3V3` at 3.1 V. With one copy, the firmware then has to fall back to defaults. There is also room for two copies of 21 bytes, used in turn like a save point's slots.
+- A new chip holds 43 zeros, and the CRC-16 that the save points use is zero for those too. The settings therefore need a byte that is never zero, such as a format version, or a new chip passes as valid.
 
 ## Known Architectural Limitations
 
@@ -659,7 +794,7 @@ At the current stage:
 
 - the USB device descriptor still uses TinyUSB's example vendor and product IDs; they must be replaced with IDs of our own before any device is distributed
 
-- the final physical input hardware has not been selected
+- the input subsystem for the encoders and the ON/HOLD switch does not yet exist
 
 - EPUB parsing and rendering architecture has not yet been defined
 
@@ -669,7 +804,7 @@ At the current stage:
 
 - the overall asynchronous/concurrency model beyond the current blocking storage implementation has not yet been defined
 
-- system-wide power management is designed only in outline (see "Power management" under Planned / Future Architecture): the storage coordinator can release the card for a power-down, but there is no power manager, no rail switch and no safe-point hook for consumers yet
+- system-wide power management is designed only in outline (see "Power management" under Planned / Future Architecture): the storage coordinator can release the card for a power-down, but there is no power manager, nothing that drives the supply switches, and no safe-point hook for consumers yet
 
 These are development-state limitations rather than necessarily permanent restrictions.
 
@@ -682,6 +817,8 @@ A separate SD backend using the RP2350's PIO resources is planned for the final 
 It is intended to provide the same block-device behavior to higher layers as the SPI backend so that filesystem and application code do not depend on the physical SD transport.
 
 SPI support is intended to remain useful for hardware bring-up even after the 4-bit backend is introduced.
+
+On Tome, D0 to D3 are GPIO 8 to 11, CLK is GPIO 14 (D0 + 6) and CMD is GPIO 15 (D0 + 7). Existing PIO code may assume another order: the `no-OS-FatFS` library expects CLK at D0 - 2.
 
 **DMA-backed storage transfer**
 
@@ -697,11 +834,11 @@ The filesystem layer, the adapter between FatFs and block_device_t, and the stor
 
 **Input/events**
 
-A general input/event mechanism is expected to be required as Tavernkeep gains display, audio, and physical controls, but its structure should be designed after the physical control scheme and actual subsystem needs become clearer.
+A general input/event mechanism is expected to be required as Tavernkeep gains display, audio, and physical controls, but its structure should be designed after actual subsystem needs become clearer.
 
 **Displays**
 
-Tavernkeep will require a driver and higher-level rendering path for both e-ink displays.
+Tavernkeep will require a driver and higher-level rendering path for both e-ink displays, and a driver for the outer LCD.
 
 Framebuffer strategy, partial-update policy, rendering ownership, and display scheduling remain to be determined.
 
@@ -732,31 +869,46 @@ The ownership model between the USB host and Tavernkeep's own filesystem access 
 
 Power management will eventually coordinate processor activity, peripheral power state, display behavior, audio hardware, removable storage, and system shutdown.
 
-*The peripheral rail.* Every peripheral that can be powered down - the SD socket, and the other parts that need it - runs from one rail switched by a MOSFET under GPIO control. Cutting the rail removes power from everything but the microcontroller, which gives a sleep state deeper than leaving the peripherals at their idle draw, yet one the firmware wakes from with its RAM and state intact rather than through a reboot. The rail belongs to the power manager, not to any one driver: a driver cannot cut a rail other peripherals depend on, so the SD driver never touches it, and it copes with the card having lost power between a deinit and the next init because init always starts from CMD0, as for a card just inserted. One consequence is that a single peripheral cannot be power-cycled on its own to recover it; doing that means cycling the whole rail.
+*Supplies.* Tome has no single peripheral rail. Each supply that can be switched off has its own switch, and all three are off at reset:
+
+| Supply | Switch | Feeds |
+| --- | --- | --- |
+| `SD_3V3` | GPIO 13 | the SD card and its pull-ups |
+| `5V_MIP` | GPIO 25 | the outer LCD |
+| `+3.3VA` | GPIO 2 | the DAC, the amplifier and the headset microphone |
+
+The e-ink displays, the encoders, the charger and the clock chip stay powered. Switching the three supplies off gives a sleep state deeper than leaving those peripherals at their idle draw, yet one the firmware wakes from with its RAM and state intact rather than through a reboot. The switches belong to the power manager, not to the drivers: the SD driver never touches its supply, and it copes with the card having lost power between a deinit and the next init because init always starts from CMD0, as for a card just inserted. That rule was made for a single rail, which no driver could cut without affecting the others. With one switch per supply a peripheral can be power-cycled on its own to recover it, so the rule can be looked at again when the power manager is written.
+
+*Staying on.* `+3V3`, which powers the microcontroller, is on while the switch is ON, `KEEP_PWR` (GPIO 1) is high, or USB is plugged in:
+
+- `KEEP_PWR` has to go high first thing at boot. Otherwise moving the switch to HOLD, or pulling the cable out while on HOLD, cuts the power at once.
+- On HOLD the device runs until the firmware lets go. After an idle timeout it saves and sets `KEEP_PWR` low, which switches Tome off unless USB is plugged in.
+- Plugging in USB switches Tome on, whatever the switch says.
+- A clock chip alarm can wake the firmware from sleep, but cannot switch Tome on.
 
 *Going to sleep:*
 
-1. ask each owner of a peripheral on the rail to release it, and wait, with a timeout, for all of them. For storage that is `storage_request_owner(STORAGE_OWNER_NONE)`, done once `storage_owner()` is the none owner and `storage_request_pending()` is false; a faulty medium then means the card stayed busy, and cutting the rail could interrupt its programming
-2. put every pin facing the rail into a state that cannot feed current into unpowered parts through their protection diodes: nothing driven high, and no microcontroller pull-up to 3.3 V on those lines. That covers the SD lines and the display and audio buses alike
-3. turn the rail off, then put the microcontroller to sleep
+1. ask the owner of each peripheral whose supply will be switched off to release it, and wait, with a timeout, for all of them. For storage that is `storage_request_owner(STORAGE_OWNER_NONE)`, done once `storage_owner()` is the none owner and `storage_request_pending()` is false; a faulty medium then means the card stayed busy, and cutting its supply could interrupt its programming
+2. put every pin facing an unpowered part into a state that cannot feed current into it through its protection diodes: nothing driven high, and no microcontroller pull-up to 3.3 V on those lines. That covers the SD lines and the display and audio buses alike, and the clock chip's 1 Hz output to the LCD. The internal pull-up on card detect goes off here too
+3. switch the supplies off, then put the microcontroller to sleep
 
 *Waking:*
 
-1. turn the rail on and wait for it to settle (the load switch's or MOSFET circuit's turn-on time)
+1. switch the supplies on and wait for them to settle (each switch's turn-on time)
 2. restore the pins
-3. ask for the owners back - for storage, the local owner, or USB if a host is attached. The rail must be on before this request: the coordinator then treats the card as just inserted, and its insertion settle wait (`STORAGE_INSERT_SETTLE_MS`) comfortably covers the card's power-up time before the first command
+3. ask for the owners back - for storage, the local owner, or USB if a host is attached. The card's supply must be on before this request: the coordinator then treats the card as just inserted, and its insertion settle wait (`STORAGE_INSERT_SETTLE_MS`) comfortably covers the card's power-up time before the first command
 
-Waking therefore takes the settle wait plus the card's own initialization before storage is ready, roughly 0.6 to 1 s; turning the rail on early in the wake sequence, while the displays wake, hides some of it.
+Waking therefore takes the settle wait plus the card's own initialization before storage is ready, roughly 0.6 to 1 s; switching the card's supply on early in the wake sequence, while the displays wake, hides some of it.
 
-*Board design notes,* to carry into the first schematic:
+*Board design notes.* Rev F follows these. They stay here for the reasons behind them, and for what they still ask of firmware:
 
-- pull-ups on the SD lines (DO, CS, and the data lines) belong on the switched rail, not on the microcontroller's 3.3 V, so that they cannot back-power an unpowered card. The internal pull-ups `main.c` enables on DO and CS are breadboard stand-ins and go away with them. The card-detect switch is the exception: it has to be readable with the rail off, so its pull-up stays on the microcontroller side
-- switching the rail on charges the bulk capacitance of everything on it at once. A bare MOSFET can sag the shared 3.3 V enough to brown out the RP2350 on wake; a load switch with a controlled turn-on time, or a slowed gate drive, avoids it
-- an SD card needs its supply to fall close to zero, and stay there briefly, before it is powered again, or it may not reset cleanly. Sleep satisfies that naturally, but the power manager needs a minimum off time for any quick off-and-on, and the rail must actually discharge when switched off, which may need a weak pull-down on it
-- VBUS reaches a GPIO through a divider powered by VBUS itself, not by the peripheral rail, so that the firmware sees a cable whatever the rail's state. Whether a cable should wake the device is open; if it should, the pin is also a wake source, and the wake sequence then continues into "USB Mode Entry and Exit"
-- the VBUS divider is 5.6 kΩ from VBUS to the pin and 8.2 kΩ from the pin to ground, a ratio of about 0.59: 3.1 V at the pin at 5.25 V, the top of the USB range, and about 2.6 V at a sagging 4.4 V, both clear highs, and never above the pin's own 3.3 V supply. The pin is a digital input with its pulls disabled (the pull-down every pad has at reset, in parallel with the 8.2 kΩ, would lower the high level) and an edge interrupt, debounced in software. A 10-100 nF capacitor from the pin to ground may be added to filter the ringing of a plug-in; its time constant, under 0.5 ms, does not slow detection
+- pull-ups on the SD lines (DO, CS, and the data lines) belong on the card's switched supply, not on the microcontroller's 3.3 V, so that they cannot back-power an unpowered card. The internal pull-ups `main.c` enables on DO and CS are breadboard stand-ins and go away with them. The card-detect switch is the exception: it has to be readable with that supply off, so its pull-up stays on the microcontroller side
+- switching a supply on charges the bulk capacitance of everything on it at once. A bare MOSFET can sag the shared 3.3 V enough to brown out the RP2350 on wake; a load switch with a controlled turn-on time, or a slowed gate drive, avoids it. Rev F uses a load switch for the card (TPS22918)
+- an SD card needs its supply to fall close to zero, and stay there briefly, before it is powered again, or it may not reset cleanly. Sleep satisfies that naturally, but the power manager needs a minimum off time for any quick off-and-on, and the supply must actually discharge when switched off, which Rev F's load switch sees to
+- VBUS reaches a GPIO through a divider powered by VBUS itself, not by a switched supply, so that the firmware sees a cable whatever is switched off. A cable switches on a device that is off (see "Staying on" above). Whether it should wake one that is asleep is open; if it should, the pin is also a wake source, and the wake sequence then continues into "USB Mode Entry and Exit"
+- the VBUS divider is 5.6 kΩ from VBUS to the pin and 8.2 kΩ from the pin to ground, a ratio of about 0.59: 3.1 V at the pin at 5.25 V, the top of the USB range, and about 2.6 V at a sagging 4.4 V, both clear highs, and never above the pin's own 3.3 V supply. The pin is a digital input with its pulls disabled (the pull-down every pad has at reset, in parallel with the 8.2 kΩ, would lower the high level) and an edge interrupt, debounced in software. Rev F adds 100 nF from the pin to ground to filter the ringing of a plug-in; its time constant, about 0.3 ms, does not slow detection
 - the divider's low resistance is deliberate. Erratum RP2350-E9, on the A2 stepping, makes a pad with its input buffer enabled leak enough to hold a weakly pulled-down node near 2 V, where it reads high: with a divider of hundreds of kΩ, removing the cable would go unseen. The errata's workaround is a pull-down of 8.2 kΩ or less (to be confirmed against the errata for the stepping fitted), and the A2 stepping cannot be ruled out for Tome. The cost is about 0.36 mA, drawn from USB and only while a cable is connected. The 5.6 kΩ still limits the current into the pin's clamp diodes from a plug-in overshoot (a cable hot-plugged into ceramic input capacitors can ring to 8-10 V) to about 1 mA; the resistances should not go much lower than a few kΩ
-- the VBUS net must carry nothing but VBUS. If anything on the board can drive it from the battery side - a boost converter, USB OTG, a diode-OR into the 5 V net, or a charger that feeds its own input - the divider becomes a constant drain on the battery and reports a cable that is not there. This constrains the choice of charger (see "Battery and charging" under Hardware Assumptions)
-- the development socket's detect switch closes to ground when the socket is empty, so an empty socket draws about 66 µA through the card-detect pull-up for as long as the device sleeps. Whether insertion should wake the device is still open; if it should not, either the driver switches that pull-up off during sleep (a small addition that partly reverses the rule that the detect pin is claimed for the life of the device), or the board uses a weaker external pull-up or a socket whose switch is open when empty
+- the VBUS net must carry nothing but VBUS. If anything on the board can drive it from the battery side - a boost converter, USB OTG, a diode-OR into the 5 V net, or a charger that feeds its own input - the divider becomes a constant drain on the battery and reports a cable that is not there. Rev F's charger has no boost mode (see "Battery and charging" under Hardware Assumptions), and the supply pin of its USB surge protector (D203) is on `+3V3`. On VBUS, the diodes inside that part would let the device's own D+ pull-up hold VBUS at about 2.4 V after a cable is pulled, by calculation, and GPIO 4 at about 1.4 V, which is neither a clear low nor a clear high
+- the card-detect pull-ups draw current for as long as the switch is closed, asleep or not. The development socket's switch closes when the socket is empty, and costs about 66 µA. Rev F's closes when a writable card is in, the usual state, and costs 7 µA through the board's 470 kΩ, plus 38 to 103 µA through the internal pull-up while that is on. The driver should therefore switch the internal pull-up off during sleep, a small addition that partly reverses the rule that the detect pin is claimed for the life of the device. Whether inserting a card should wake the device is still open
 
-*Built so far:* the storage coordinator's release and reclaim (the none owner, in `storage.h`), tested on the host. Not yet built: the power manager itself, the rail switch, the pin safe-state for each peripheral, a forced release for a card that never stops being busy (the "separate forced-shutdown path" under Resource Ownership), and the consumer safe-point hook in `storage_step`. Automatic USB-mode entry needs the same hook, since a cable can arrive at any moment.
+*Built so far:* the storage coordinator's release and reclaim (the none owner, in `storage.h`), tested on the host. Not yet built: the power manager itself, the control of the supply switches, the pin safe-state for each peripheral, a forced release for a card that never stops being busy (the "separate forced-shutdown path" under Resource Ownership), and the consumer safe-point hook in `storage_step`. Automatic USB-mode entry needs the same hook, since a cable can arrive at any moment.

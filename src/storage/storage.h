@@ -11,7 +11,7 @@
  *
  *   owner   who may use the card: the filesystem layer (reader and audio
  *           modes), the USB mass-storage class (USB mode), or nobody (the card
- *           released so that the peripheral rail can be powered down)
+ *           released so that its supply can be switched off)
  *   medium  the card's condition, as far as that owner is concerned
  *
  * Every change of ownership and every loss of the medium goes through
@@ -40,17 +40,17 @@ typedef enum {
     /* The USB mass-storage class, through the bare block device
      * (storage_usb_device). No filesystem is mounted for the duration. */
     STORAGE_OWNER_USB,
-    /* Nobody: the card is released so that the power manager can cut the
-     * peripheral rail, which powers the socket (docs/architecture.md, "Power
+    /* Nobody: the card is released so that the power manager can switch off
+     * the supply that feeds the socket (docs/architecture.md, "Power
      * management"). Becoming NONE unmounts, deinitializes the device cleanly
      * (waiting out any programming busy, so that the card can lose power
      * safely) and stops bring-up: the socket is not watched, so an idle step
      * costs nothing. The medium is then ABSENT, or FAULTY if the card stayed
      * busy through STORAGE_RELEASE_ATTEMPTS clean deinits and is still held.
      * Leaving NONE treats whatever is in the socket as a card just inserted,
-     * settle wait included, since the rail was probably off and the card may
-     * have been swapped. The power manager turns the rail on before asking for
-     * an owner again. */
+     * settle wait included, since its supply was probably off and the card
+     * may have been swapped. The power manager switches the supply on before
+     * asking for an owner again. */
     STORAGE_OWNER_NONE,
 } storage_owner_t;
 
@@ -65,7 +65,7 @@ typedef enum {
     /* A card is in the socket but could not be brought up (or, for the local
      * owner, mounted) after STORAGE_BRING_UP_ATTEMPTS tries. Left alone until
      * it is removed; reinserting it tries again. For the NONE owner: the card
-     * could not be released, so cutting the rail now could interrupt the
+     * could not be released, so cutting its supply now could interrupt the
      * card's own programming. */
     STORAGE_MEDIUM_FAULTY,
     /* Local owner only: the card works but holds no FAT volume (an SDXC card
@@ -150,7 +150,7 @@ bool storage_request_owner(storage_owner_t owner);
  * A change to NONE is done once the card is released, or given up as FAULTY;
  * until then it stays pending, so the power manager waits for
  * storage_owner() == STORAGE_OWNER_NONE and !storage_request_pending() before
- * cutting the rail, and checks for a FAULTY medium. */
+ * cutting the supply, and checks for a FAULTY medium. */
 bool storage_request_pending(void);
 
 /* The block device, for the USB mass-storage class: non-NULL only while the

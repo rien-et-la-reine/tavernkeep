@@ -17,10 +17,10 @@ RTT, and blinks the Pico 2 status LED when the selected board defines one.
 - **Filesystem layer:** FatFs behind `src/storage/filesystem.h`, private to
   the layer, with pooled file and directory handles that a removal or unmount
   invalidates without any I/O.
-- **Save points:** persistent state (bookmarks, settings) saved in two
-  alternating slot files with a sequence number and a CRC
-  (`src/storage/save_point.h`), so an interruption at any moment leaves the
-  previous record readable.
+- **Save points:** small records about the card's contents (bookmarks, for
+  example) saved in two alternating slot files with a sequence number and a
+  CRC (`src/storage/save_point.h`), so an interruption at any moment leaves
+  the previous record readable.
 - **Storage coordinator:** the single owner of the card. It notices removal
   and insertion, settles a new card before bringing it up, retries and parks
   failing cards, and carries out owner changes: handing the card to a future
@@ -45,3 +45,4 @@ Planned work, none of which is implemented yet:
 6. MP3 and audiobook streaming/playback
 7. Streaming EPUB/ZIP/XHTML parsing and layout
 8. Power-management policy and low-power states
+9. Global settings, kept on the device in the clock chip's EEPROM

@@ -51,7 +51,7 @@
 
 /* Pool sizes. Each FIL carries its own sector buffer while FF_FS_TINY is 0
  * (about 550 bytes per slot). Sized for the expected worst case: the open EPUB
- * archive, an audio file, and one bookmark/settings file at a save point. */
+ * archive, an audio file, and one bookmark file at a save point. */
 #define FILESYSTEM_MAX_OPEN_FILES 4
 #define FILESYSTEM_MAX_OPEN_DIRS 1
 
